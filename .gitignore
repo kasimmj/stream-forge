@@ -1,0 +1,7 @@
+.env
+.DS_Store
+*.log
+ui/node_modules/
+ui/dist/
+connectors/.gradle/
+connectors/build/

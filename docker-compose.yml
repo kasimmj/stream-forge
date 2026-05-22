@@ -1,0 +1,99 @@
+name: stream-forge
+
+networks:
+  forge:
+    driver: bridge
+
+volumes:
+  redpanda-data:
+  connect-data:
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    container_name: stream-forge-redpanda
+    restart: unless-stopped
+    command:
+      - redpanda
+      - start
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr=internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr=internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr=0.0.0.0:8081
+      - --rpc-addr=0.0.0.0:33145
+      - --advertise-rpc-addr=redpanda:33145
+      - --smp=1
+      - --mode=dev-container
+    ports:
+      - "19092:19092"
+      - "18082:18082"
+      - "8081:8081"
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    networks: [forge]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+
+  ksqldb-server:
+    image: confluentinc/cp-ksqldb-server:7.7.0
+    container_name: stream-forge-ksqldb
+    restart: unless-stopped
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    ports:
+      - "8088:8088"
+    environment:
+      KSQL_LISTENERS: "http://0.0.0.0:8088"
+      KSQL_BOOTSTRAP_SERVERS: "redpanda:9092"
+      KSQL_KSQL_SCHEMA_REGISTRY_URL: "http://redpanda:8081"
+      KSQL_KSQL_SERVICE_ID: "stream-forge-"
+      KSQL_KSQL_QUERIES_FILE: ""
+    networks: [forge]
+
+  connect:
+    build: ./connectors
+    container_name: stream-forge-connect
+    restart: unless-stopped
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    ports:
+      - "8083:8083"
+    environment:
+      CONNECT_BOOTSTRAP_SERVERS: redpanda:9092
+      CONNECT_GROUP_ID: stream-forge-connect
+      CONNECT_CONFIG_STORAGE_TOPIC: __connect-configs
+      CONNECT_OFFSET_STORAGE_TOPIC: __connect-offsets
+      CONNECT_STATUS_STORAGE_TOPIC: __connect-status
+      CONNECT_KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_VALUE_CONVERTER: io.confluent.connect.avro.AvroConverter
+      CONNECT_VALUE_CONVERTER_SCHEMA_REGISTRY_URL: http://redpanda:8081
+      CONNECT_REST_ADVERTISED_HOST_NAME: connect
+      CONNECT_PLUGIN_PATH: /usr/share/java,/usr/share/confluent-hub-components
+    volumes:
+      - connect-data:/var/lib/connect
+    networks: [forge]
+
+  ui:
+    image: redpandadata/console:v2.7.2
+    container_name: stream-forge-ui
+    restart: unless-stopped
+    depends_on:
+      - redpanda
+      - ksqldb-server
+      - connect
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_SCHEMAREGISTRY_ENABLED: "true"
+      KAFKA_SCHEMAREGISTRY_URLS: http://redpanda:8081
+      CONNECT_ENABLED: "true"
+      CONNECT_CLUSTERS_NAME: stream-forge
+      CONNECT_CLUSTERS_URL: http://connect:8083
+    networks: [forge]
